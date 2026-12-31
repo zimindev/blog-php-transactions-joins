@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PHP PDO: Joins, Transactions and Relations | Demo</title>
+  <link rel="icon" href="data:,">
+  <link rel="canonical" href="https://blog.zimin.dev/php-pdo-joins-transactions-relations/">
+  <style>
+    /* demo page: background, font and form controls */
+    :root { color-scheme: dark; }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; padding: 24px; font: 1rem/1.5 system-ui, sans-serif; color: #e6edf3; background: #0d1117; }
+    a { color: #79c0ff; }
+    code { padding: 2px 6px; background: #21262d; border-radius: 5px; }
+    button { padding: 11px 20px; font: inherit; color: #fff; background: #1f6feb; border: 0; border-radius: 10px; cursor: pointer; }
+    input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), select, textarea { padding: 10px 12px; font: inherit; border: 2px solid #484f58; border-radius: 10px; }
+  </style>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<label for="code">Change the code and press Run (or Ctrl+Enter)</label>
+<textarea id="code" rows="16" spellcheck="false" autocapitalize="off">&lt;?php
+$db = new PDO('sqlite::memory:');
+$db-&gt;setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+$db-&gt;exec('PRAGMA foreign_keys = ON');
+$db-&gt;exec("
+    CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, price INT, stock INT CHECK (stock &gt;= 0));
+    CREATE TABLE orders (id INTEGER PRIMARY KEY, client TEXT);
+    CREATE TABLE items (order_id INT REFERENCES orders(id), product_id INT REFERENCES products(id), count INT, price INT);
+    INSERT INTO products VALUES (1, 'Coffee', 240, 5), (2, 'Tea', 80, 1);
+");
+
+function createOrder(PDO $db, string $client, array $cart): string
+{
+    $db-&gt;beginTransaction();
+    try {
+        $db-&gt;prepare('INSERT INTO orders (client) VALUES (?)')-&gt;execute([$client]);
+        $id = $db-&gt;lastInsertId();
+
+        $take = $db-&gt;prepare('UPDATE products SET stock = stock - :n WHERE id = :id AND stock &gt;= :n');
+        $add = $db-&gt;prepare('INSERT INTO items SELECT ?, id, ?, price FROM products WHERE id = ?');
+        foreach ($cart as $product =&gt; $count) {
+            $take-&gt;execute(['n' =&gt; $count, 'id' =&gt; $product]);
+            if ($take-&gt;rowCount() === 0) {
+                throw new RuntimeException("not enough of product $product");
+            }
+            $add-&gt;execute([$id, $count, $product]);
+        }
+        $db-&gt;commit();
+        return "✅ Order $id for $client";
+    } catch (Throwable $e) {
+        $db-&gt;rollBack();
+        return "⛔ $client: {$e-&gt;getMessage()}";
+    }
+}
+
+echo createOrder($db, 'Olena', [1 =&gt; 2, 2 =&gt; 1]), "\n";
+echo createOrder($db, 'Max', [1 =&gt; 1, 2 =&gt; 1]), "\n\n";
+
+echo 'Coffee left: ', $db-&gt;query('SELECT stock FROM products WHERE id = 1')-&gt;fetchColumn(), "\n";
+$sql = 'SELECT o.id, o.client, COUNT(*) AS positions, SUM(i.count * i.price) AS total
+        FROM orders o JOIN items i ON i.order_id = o.id GROUP BY o.id, o.client';
+foreach ($db-&gt;query($sql) as $row) {
+    echo "Order {$row['id']}, {$row['client']}: {$row['positions']} positions, {$row['total']} UAH\n";
+}</textarea>
+<button type="button" id="run">▶ Run</button>
+<span id="status" role="status">A saved result. Run downloads PHP (3–5 MB)</span>
+<pre id="output" tabindex="0">
+✅ Order 1 for Olena
+⛔ Max: not enough of product 2
+
+Coffee left: 3
+Order 1, Olena: 2 positions, 560 UAH
+</pre>
+  <script src="script.js"></script>
+</body>
+</html>
